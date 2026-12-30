@@ -1,0 +1,316 @@
+// use prisma-8
+
+capabilities {
+  +postgres18
+  +postgresDriver
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum UserRole {
+  BUYER
+  VENDOR_OWNER
+  VENDOR_STAFF
+  ADMIN
+}
+
+enum KycStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  SUSPENDED
+}
+
+enum ReservationStatus {
+  ACTIVE
+  COMMITTED
+  RELEASED
+  EXPIRED
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  PARTIALLY_SHIPPED
+  COMPLETED
+  CANCELLED
+}
+
+enum SubOrderStatus {
+  PENDING
+  CONFIRMED
+  PACKED
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RETURN_REQUESTED
+}
+
+enum PaymentStatus {
+  INITIATED
+  CAPTURED
+  FAILED
+  REFUNDED
+}
+
+// ==========================================
+// 001: USERS, ADDRESSES & DPDP CONSENT
+// ==========================================
+
+model User {
+  id            String             @id @onCreate(uuid())
+  phone         String             @unique
+  email         String?            @unique
+  fullName      String
+  role          UserRole           @default(BUYER)
+  isActive      Boolean            @default(true)
+  dpdpConsentAt DateTime?
+  createdAt     DateTime           @default(now()) @onCreate(now())
+  updatedAt     temporal.UpdatedAt
+
+  addresses    Address[]
+  vendor       Vendor?
+  orders       Order[]
+  reservations InventoryReservation[]
+
+  @@map("users")
+}
+
+model Address {
+  id        String             @id @onCreate(uuid())
+  userId    String
+  label     String             @default("Site")
+  line1     String
+  line2     String?
+  city      String
+  state     String
+  pincode   String
+  isDefault Boolean            @default(false)
+  createdAt DateTime           @default(now()) @onCreate(now())
+  updatedAt temporal.UpdatedAt
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orders Order[]
+
+  @@index([userId])
+  @@index([pincode])
+  @@map("addresses")
+}
+
+// ==========================================
+// 002: VENDORS (INDIAN GST & KYC)
+// ==========================================
+
+model Vendor {
+  id           String             @id @onCreate(uuid())
+  ownerId      String             @unique
+  legalName    String
+  tradeName    String
+  gstin        String             @unique
+  pan          String
+  kycStatus    KycStatus          @default(PENDING)
+  supportEmail String
+  supportPhone String
+  createdAt    DateTime           @default(now()) @onCreate(now())
+  updatedAt    temporal.UpdatedAt
+
+  owner     User       @relation(fields: [ownerId], references: [id])
+  products  Product[]
+  subOrders SubOrder[]
+
+  @@index([kycStatus])
+  @@map("vendors")
+}
+
+// ==========================================
+// 003: CATALOG & SKUs (E-COMMERCE RULES, HSN, BIS)
+// ==========================================
+
+model Category {
+  id        String   @id @onCreate(uuid())
+  name      String
+  slug      String   @unique
+  parentId  String?
+  createdAt DateTime @default(now()) @onCreate(now())
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@index([parentId])
+  @@map("categories")
+}
+
+model Product {
+  id              String             @id @onCreate(uuid())
+  vendorId        String
+  categoryId      String
+  title           String
+  slug            String             @unique
+  description     String
+  brand           String
+  countryOfOrigin String             @default("India")
+  hsnCode         String
+  gstRateBps      Int
+  isBisCertified  Boolean            @default(false)
+  bisLicenseNo    String?
+  isActive        Boolean            @default(true)
+  createdAt       DateTime           @default(now()) @onCreate(now())
+  updatedAt       temporal.UpdatedAt
+
+  vendor   Vendor       @relation(fields: [vendorId], references: [id])
+  category Category     @relation(fields: [categoryId], references: [id])
+  skus     ProductSku[]
+
+  @@index([vendorId])
+  @@index([categoryId])
+  @@map("products")
+}
+
+model ProductSku {
+  id                String             @id @onCreate(uuid())
+  productId         String
+  skuCode           String             @unique
+  variantName       String
+  unit              String
+  mrpPaise          Int
+  sellingPricePaise Int
+  minOrderQty       Int                @default(1)
+  isActive          Boolean            @default(true)
+  createdAt         DateTime           @default(now()) @onCreate(now())
+  updatedAt         temporal.UpdatedAt
+
+  product      Product                @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventory    Inventory?
+  reservations InventoryReservation[]
+  orderItems   OrderItem[]
+
+  @@index([productId])
+  @@map("product_skus")
+}
+
+// ==========================================
+// 004: INVENTORY & ATOMIC RESERVATIONS
+// ==========================================
+
+model Inventory {
+  id           String             @id @onCreate(uuid())
+  skuId        String             @unique
+  availableQty Int                @default(0)
+  reservedQty  Int                @default(0)
+  version      Int                @default(1)
+  updatedAt    temporal.UpdatedAt
+
+  sku ProductSku @relation(fields: [skuId], references: [id], onDelete: Cascade)
+
+  @@map("inventory")
+}
+
+model InventoryReservation {
+  id        String             @id @onCreate(uuid())
+  skuId     String
+  userId    String
+  orderId   String?
+  quantity  Int
+  status    ReservationStatus  @default(ACTIVE)
+  expiresAt DateTime
+  createdAt DateTime           @default(now()) @onCreate(now())
+  updatedAt temporal.UpdatedAt
+
+  sku   ProductSku @relation(fields: [skuId], references: [id])
+  user  User       @relation(fields: [userId], references: [id])
+  order Order?     @relation(fields: [orderId], references: [id])
+
+  @@index([skuId, status])
+  @@index([expiresAt])
+  @@map("inventory_reservations")
+}
+
+// ==========================================
+// 005: MULTI-VENDOR ORDERS & SUB-ORDERS
+// ==========================================
+
+model Order {
+  id                String             @id @onCreate(uuid())
+  orderNumber       String             @unique
+  buyerId           String
+  shippingAddressId String
+  subtotalPaise     Int
+  taxPaise          Int
+  deliveryFeePaise  Int                @default(0)
+  totalPaise        Int
+  status            OrderStatus        @default(PENDING_PAYMENT)
+  paymentStatus     PaymentStatus      @default(INITIATED)
+  idempotencyKey    String             @unique
+  createdAt         DateTime           @default(now()) @onCreate(now())
+  updatedAt         temporal.UpdatedAt
+
+  buyer           User                   @relation(fields: [buyerId], references: [id])
+  shippingAddress Address                @relation(fields: [shippingAddressId], references: [id])
+  subOrders       SubOrder[]
+  reservations    InventoryReservation[]
+
+  @@index([buyerId])
+  @@index([status])
+  @@map("orders")
+}
+
+model SubOrder {
+  id             String             @id @onCreate(uuid())
+  subOrderNumber String             @unique
+  orderId        String
+  vendorId       String
+  subtotalPaise  Int
+  taxPaise       Int
+  totalPaise     Int
+  status         SubOrderStatus     @default(PENDING)
+  createdAt      DateTime           @default(now()) @onCreate(now())
+  updatedAt      temporal.UpdatedAt
+
+  order  Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendor Vendor      @relation(fields: [vendorId], references: [id])
+  items  OrderItem[]
+
+  @@index([orderId])
+  @@index([vendorId])
+  @@map("sub_orders")
+}
+
+model OrderItem {
+  id             String @id @onCreate(uuid())
+  subOrderId     String
+  skuId          String
+  productTitle   String
+  skuCode        String
+  hsnCode        String
+  gstRateBps     Int
+  unitPricePaise Int
+  quantity       Int
+  lineTaxPaise   Int
+  lineTotalPaise Int
+
+  subOrder SubOrder   @relation(fields: [subOrderId], references: [id], onDelete: Cascade)
+  sku      ProductSku @relation(fields: [skuId], references: [id])
+
+  @@index([subOrderId])
+  @@map("order_items")
+}
+
+// ==========================================
+// 006: AUDIT LOGS
+// ==========================================
+
+model AuditLog {
+  id         String   @id @onCreate(uuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  metadata   Json?
+  createdAt  DateTime @default(now()) @onCreate(now())
+
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}

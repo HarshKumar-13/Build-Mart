@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "Build Mart",
+    "slug": "build-mart",
+    "version": "1.0.0",
+    "scheme": "buildmart",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#F25805"
+    },
+    "ios": {
+      "supportsTablet": false
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#F25805"
+      }
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-router"
+    ]
+  }
+}
